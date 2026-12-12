@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+
+<meta name="viewport"
+content="width=device-width,initial-scale=1">
+
+<meta name="referrer"
+content="strict-origin-when-cross-origin">
+
+<title>Yassin Smart TV</title>
+
+<style>
+
+*{
+    box-sizing:border-box;
+    margin:0;
+    padding:0;
+}
+
+html,body{
+    width:100%;
+    height:100%;
+    overflow:hidden;
+    background:#000;
+    font-family:Arial,sans-serif;
+    color:white;
+}
+
+#home{
+    position:fixed;
+    inset:0;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    background:
+        radial-gradient(
+            circle at 20% 30%,
+            #103750,
+            transparent 55%
+        ),
+        radial-gradient(
+            circle at 90% 80%,
+            #172047,
+            transparent 55%
+        ),
+        #040913;
+}
+
+.panel{
+    width:min(88%,650px);
+    text-align:center;
+    padding:clamp(12px,4vw,35px);
+    background:#ffffff08;
+    border:1px solid #ffffff18;
+    border-radius:18px;
+}
+
+.logo{
+    font-size:clamp(20px,6vw,42px);
+    font-weight:900;
+    letter-spacing:2px;
+}
+
+.logo span{
+    color:#00e5ff;
+}
+
+.subtitle{
+    margin-top:7px;
+    font-size:11px;
+    color:#8fa7bc;
+    letter-spacing:4px;
+}
+
+input{
+    display:block;
+    width:100%;
+    margin:20px 0 12px;
+    padding:15px;
+    color:#fff;
+    background:#030a16;
+    border:1px solid #294258;
+    border-radius:10px;
+    font-size:16px;
+    outline:none;
+}
+
+input:focus{
+    border-color:#00e5ff;
+}
+
+button{
+    background:#00e5ff;
+    color:#03111a;
+    border:0;
+    padding:14px 28px;
+    border-radius:10px;
+    font-weight:900;
+    font-size:16px;
+    cursor:pointer;
+    width:100%;
+}
+
+button:hover{
+    background:#67efff;
+}
+
+button:disabled{
+    opacity:.45;
+    cursor:wait;
+}
+
+#message{
+    color:#9fb7ce;
+    font-size:13px;
+    margin-top:13px;
+    min-height:16px;
+}
+
+#stage{
+    display:none;
+    position:fixed;
+    inset:0;
+    width:100%;
+    height:100%;
+    background:black;
+}
+
+#player,
+#stage iframe{
+    position:absolute;
+    inset:0;
+    width:100%!important;
+    height:100%!important;
+    display:block;
+    border:0;
+}
+
+body.playing #home{
+    display:none;
+}
+
+body.playing #stage{
+    display:block;
+}
+
+@media(max-height:350px){
+    .panel{
+        padding:12px;
+    }
+
+    .subtitle{
+        display:none;
+    }
+
+    input{
+        padding:9px;
+        margin:10px 0;
+    }
+
+    button{
+        padding:9px;
+    }
+
+    #message{
+        margin-top:6px;
+    }
+}
+
+</style>
+</head>
+
+<body>
+
+<div id="home">
+    <div class="panel">
+
+        <div class="logo">
+            YASSIN <span>TV</span>
+        </div>
+
+        <div class="subtitle">
+            SMART ENTERTAINMENT
+        </div>
+
+        <form id="videoForm">
+
+            <input
+                id="url"
+                type="text"
+                placeholder="Paste YouTube URL..."
+                autocomplete="off"
+                spellcheck="false"
+                required
+            >
+
+            <button id="playButton"
+                    type="submit"
+                    disabled>
+                ▶ PLAY VIDEO
+            </button>
+
+        </form>
+
+        <div id="message">
+            Loading YouTube player...
+        </div>
+
+    </div>
+</div>
+
+<div id="stage">
+    <div id="player"></div>
+</div>
+
+<script>
+
+const $ = id => document.getElementById(id);
+
+const MAX_SECONDS = 3600;
+
+let player = null;
+let currentVideo = null;
+let ready = false;
+let libraryReady = false;
+let pendingStart = 0;
+let baseVolume = 80;
+let distance = 0;
+let maxDistance = 32;
+let powered = true;
+let muted = false;
+let timer = null;
+
+function message(text,error=false){
+    $("message").textContent = text;
+    $("message").style.color =
+        error ? "#ff768e" : "#9fb7ce";
+}
+
+function extractVideoId(input){
+
+    const raw = String(input).trim();
+
+    if(/^[a-zA-Z0-9_-]{11}$/.test(raw)){
+        return raw;
+    }
+
+    try{
+        const u = new URL(raw);
+
+        if(!["https:","http:"].includes(u.protocol)){
+            return null;
+        }
+
+        const host = u.hostname.toLowerCase();
+
+        const allowed = [
+            "youtube.com",
+            "www.youtube.com",
+            "m.youtube.com",
+            "music.youtube.com",
+            "youtu.be"
+        ];
+
+        if(!allowed.includes(host)){
+            return null;
+        }
+
+        let id = null;
+
+        if(host==="youtu.be"){
+
+            id = u.pathname.split("/")[1];
+
+        }else if(u.pathname==="/watch"){
+
+            id = u.searchParams.get("v");
+
+        }else{
+
+            const parts = u.pathname.split("/");
+
+            if(["shorts","embed","live"].includes(parts[1])){
+                id = parts[2];
+            }
+        }
+
+        return /^[a-zA-Z0-9_-]{11}$/.test(id||"")
+            ? id
+            : null;
+
+    }catch{
+        return null;
+    }
+}
+
+function updateVolume(){
+
+    if(!player || !ready) return;
+
+    const factor = Math.max(
+        0,
+        1-distance/maxDistance
+    );
+
+    const result = Math.round(
+        baseVolume*factor
+    );
+
+    if(!powered || muted || result===0){
+
+        player.mute();
+
+    }else{
+
+        player.unMute();
+        player.setVolume(result);
+
+    }
+}
+
+function closeVideo(text="Ready to play",error=false){
+
+    clearInterval(timer);
+    timer = null;
+
+    document.body.classList.remove("playing");
+
+    if(player && ready){
+
+        try{
+            player.stopVideo();
+        }catch{}
+
+    }
+
+    currentVideo = null;
+
+    message(text,error);
+}
+
+function monitorVideo(){
+
+    clearInterval(timer);
+
+    timer = setInterval(()=>{
+
+        if(!player || !ready || !currentVideo){
+            return;
+        }
+
+        const time = player.getCurrentTime();
+
+        if(time>=MAX_SECONDS){
+
+            closeVideo(
+                "60 minute playback limit reached."
+            );
+
+        }
+
+    },250);
+}
+
+function handleError(event){
+
+    const errors = {
+
+        2:"Invalid YouTube video ID.",
+
+        5:"Playback is not supported on this device.",
+
+        100:"Video is unavailable.",
+
+        101:"Embedding disabled by the video owner.",
+
+        150:"Embedding disabled by the video owner.",
+
+        153:"Player identification or referrer error."
+
+    };
+
+    closeVideo(
+        errors[event.data] ||
+        "YouTube error: "+event.data,
+        true
+    );
+}
+
+function playVideo(input,start=0){
+
+    if(!powered){
+        message("No power.",true);
+        return false;
+    }
+
+    if(!libraryReady){
+        message("Player is still loading.",true);
+        return false;
+    }
+
+    const id = extractVideoId(input);
+
+    if(!id){
+        message("Invalid YouTube URL.",true);
+        return false;
+    }
+
+    currentVideo = id;
+
+    pendingStart = Math.min(
+        MAX_SECONDS-1,
+        Math.max(0,Number(start)||0)
+    );
+
+    document.body.classList.add("playing");
+
+    if(!player){
+
+        player = new YT.Player("player",{
+
+            width:"100%",
+            height:"100%",
+
+            videoId:id,
+
+            playerVars:{
+
+                autoplay:1,
+                controls:1,
+                playsinline:1,
+                rel:0,
+                fs:0,
+                start:Math.floor(pendingStart),
+                end:MAX_SECONDS,
+                origin:location.origin
+
+            },
+
+            events:{
+
+                onReady:()=>{
+
+                    ready = true;
+
+                    if(!currentVideo || !powered){
+                        player.stopVideo();
+                        return;
+                    }
+
+                    player.loadVideoById({
+
+                        videoId:currentVideo,
+                        startSeconds:pendingStart,
+                        endSeconds:MAX_SECONDS
+
+                    });
+
+                    updateVolume();
+                    monitorVideo();
+
+                },
+
+                onStateChange:event=>{
+
+                    if(event.data===YT.PlayerState.ENDED){
+
+                        closeVideo("Video finished.");
+
+                    }
+
+                },
+
+                onError:handleError,
+
+                onAutoplayBlocked:()=>{
+
+                    console.log(
+                        "Click the YouTube play button."
+                    );
+
+                }
+
+            }
+
+        });
+
+    }else if(ready){
+
+        player.loadVideoById({
+
+            videoId:id,
+            startSeconds:pendingStart,
+            endSeconds:MAX_SECONDS
+
+        });
+
+        updateVolume();
+        monitorVideo();
+
+    }
+
+    return true;
+}
+
+window.onYouTubeIframeAPIReady = function(){
+
+    libraryReady = true;
+
+    $("playButton").disabled = false;
+
+    message("Ready • Maximum 60 minutes");
+
+    const params =
+        new URLSearchParams(location.search);
+
+    const id = params.get("v");
+
+    if(id){
+
+        $("url").value = id;
+
+        playVideo(
+            id,
+            Number(params.get("t"))||0
+        );
+
+    }
+};
+
+$("videoForm").addEventListener("submit",event=>{
+
+    event.preventDefault();
+
+    playVideo($("url").value);
+
+});
+
+window.addEventListener("keydown",event=>{
+
+    if(event.key==="Escape"){
+
+        closeVideo();
+
+    }
+
+});
+
+// Controls for future Minecraft integration
+
+window.YassinTV = {
+
+    play(url,start=0){
+        return playVideo(url,start);
+    },
+
+    pause(){
+
+        if(player && ready){
+            player.pauseVideo();
+        }
+
+    },
+
+    resume(){
+
+        if(player && ready && powered && currentVideo){
+            player.playVideo();
+        }
+
+    },
+
+    stop(){
+        closeVideo();
+    },
+
+    seek(seconds){
+
+        if(!player || !ready) return;
+
+        const t = Math.max(
+            0,
+            Math.min(
+                MAX_SECONDS-1,
+                Number(seconds)||0
+            )
+        );
+
+        player.seekTo(t,true);
+    },
+
+    forward(){
+
+        if(player && ready){
+            this.seek(player.getCurrentTime()+10);
+        }
+
+    },
+
+    backward(){
+
+        if(player && ready){
+            this.seek(player.getCurrentTime()-10);
+        }
+
+    },
+
+    volume(value){
+
+        baseVolume = Math.max(
+            0,
+            Math.min(100,Number(value)||0)
+        );
+
+        updateVolume();
+
+    },
+
+    setDistance(value){
+
+        distance = Math.max(
+            0,
+            Number(value)||0
+        );
+
+        updateVolume();
+
+    },
+
+    setMaxDistance(value){
+
+        maxDistance = Math.max(
+            1,
+            Number(value)||32
+        );
+
+        updateVolume();
+
+    },
+
+    mute(value){
+
+        muted = Boolean(value);
+
+        updateVolume();
+
+    },
+
+    power(value){
+
+        powered = Boolean(value);
+
+        if(!powered && player && ready){
+
+            player.pauseVideo();
+
+        }
+
+        updateVolume();
+
+    },
+
+    getTime(){
+
+        return player && ready
+            ? player.getCurrentTime()
+            : 0;
+
+    },
+
+    getVideoId(){
+
+        return currentVideo;
+
+    }
+
+};
+
+setTimeout(()=>{
+
+    if(!libraryReady){
+
+        message(
+            "Cannot load YouTube. Check your connection.",
+            true
+        );
+
+    }
+
+},12000);
+
+</script>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+
+</body>
+</html>
