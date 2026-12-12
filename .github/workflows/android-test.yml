@@ -1,0 +1,677 @@
+name: Yassin TV Android Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      site_url:
+        description: "Your GitHub Pages URL"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+
+      - name: Download repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare Android SDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "build-tools;34.0.0"
+
+      - name: Generate Android project
+        env:
+          TV_SITE: ${{ inputs.site_url }}
+        run: |
+          mkdir -p androidtv/app/src/main/java/com/yassin/tv
+          cd androidtv
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = "YassinTV"
+          include(":app")
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.yassin.tv'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId "com.yassin.tv"
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName "0.1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission
+                  android:name="android.permission.INTERNET" />
+
+              <application
+                  android:label="Yassin Smart TV"
+                  android:hardwareAccelerated="true"
+                  android:usesCleartextTraffic="false"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:windowSoftInputMode="adjustResize"
+                      android:exported="true">
+
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+
+                  </activity>
+
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/yassin/tv/MainActivity.java <<'EOF'
+          package com.yassin.tv;
+
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.os.Bundle;
+          import android.graphics.Color;
+          import android.net.Uri;
+          import android.view.View;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebChromeClient;
+          import android.widget.Button;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.SeekBar;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+
+              private static final String SITE =
+                      "__TV_SITE__";
+
+              private WebView web;
+              private FrameLayout root;
+              private boolean power = true;
+              private boolean muted = false;
+              private int distance = 0;
+              private int volume = 80;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+
+                  getWindow().addFlags(
+                      WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                  );
+
+                  root = new FrameLayout(this);
+                  root.setBackgroundColor(Color.BLACK);
+
+                  web = new WebView(this);
+
+                  WebSettings settings = web.getSettings();
+
+                  settings.setJavaScriptEnabled(true);
+                  settings.setDomStorageEnabled(true);
+                  settings.setMediaPlaybackRequiresUserGesture(true);
+                  settings.setAllowFileAccess(false);
+                  settings.setAllowContentAccess(false);
+                  settings.setSupportMultipleWindows(false);
+                  settings.setMixedContentMode(
+                      WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                  );
+
+                  web.setBackgroundColor(Color.BLACK);
+
+                  web.setWebChromeClient(
+                      new WebChromeClient()
+                  );
+
+                  web.setWebViewClient(new WebViewClient() {
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(
+                              WebView view,
+                              WebResourceRequest request
+                      ) {
+                          if (!request.isForMainFrame()) {
+                              return false;
+                          }
+
+                          Uri target = request.getUrl();
+                          Uri home = Uri.parse(SITE);
+
+                          return !(
+                              "https".equals(target.getScheme())
+                              && home.getHost().equalsIgnoreCase(
+                                  target.getHost()
+                              )
+                          );
+                      }
+
+                      @Override
+                      public void onPageFinished(
+                              WebView view,
+                              String url
+                      ) {
+                          applySettings();
+                      }
+                  });
+
+                  root.addView(
+                      web,
+                      new FrameLayout.LayoutParams(
+                          -1, -1
+                      )
+                  );
+
+                  setContentView(root);
+
+                  hideSystemBars();
+
+                  web.loadUrl(SITE);
+              }
+
+              private void hideSystemBars() {
+
+                  getWindow().getDecorView()
+                      .setSystemUiVisibility(
+
+                          View.SYSTEM_UI_FLAG_FULLSCREEN
+                          | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                          | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                          | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+
+                      );
+              }
+
+              private void execute(String command) {
+
+                  if (web == null) return;
+
+                  web.evaluateJavascript(
+                      "if(window.YassinTV){"
+                      + command
+                      + ";}",
+                      null
+                  );
+              }
+
+              private void applySettings() {
+
+                  execute(
+                      "YassinTV.volume(" + volume + ");"
+                      + "YassinTV.setDistance(" + distance + ");"
+                      + "YassinTV.mute(" + muted + ");"
+                      + "YassinTV.power(" + power + ")"
+                  );
+              }
+
+              private TextView label(String value) {
+
+                  TextView t = new TextView(this);
+
+                  t.setText(value);
+                  t.setTextColor(Color.WHITE);
+                  t.setTextSize(15);
+                  t.setPadding(12, 8, 12, 8);
+
+                  return t;
+              }
+
+              private Button action(
+                      String title,
+                      Runnable runnable
+              ) {
+
+                  Button b = new Button(this);
+
+                  b.setText(title);
+                  b.setAllCaps(false);
+
+                  b.setOnClickListener(v -> runnable.run());
+
+                  return b;
+              }
+
+              private void addButton(
+                      LinearLayout row,
+                      Button button
+              ) {
+
+                  row.addView(
+                      button,
+                      new LinearLayout.LayoutParams(
+                          0,
+                          -2,
+                          1
+                      )
+                  );
+              }
+
+              private void showRemote() {
+
+                  LinearLayout box =
+                      new LinearLayout(this);
+
+                  box.setOrientation(
+                      LinearLayout.VERTICAL
+                  );
+
+                  box.setPadding(24,12,24,12);
+
+                  box.setBackgroundColor(
+                      Color.rgb(11,20,35)
+                  );
+
+                  TextView volumeLabel =
+                      label("Volume: " + volume + "%");
+
+                  box.addView(volumeLabel);
+
+                  SeekBar volumeBar =
+                      new SeekBar(this);
+
+                  volumeBar.setMax(100);
+                  volumeBar.setProgress(volume);
+
+                  volumeBar.setOnSeekBarChangeListener(
+                      new SeekBar.OnSeekBarChangeListener() {
+
+                          public void onProgressChanged(
+                              SeekBar bar,
+                              int value,
+                              boolean user
+                          ) {
+                              volume = value;
+
+                              volumeLabel.setText(
+                                  "Volume: " + value + "%"
+                              );
+
+                              execute(
+                                  "YassinTV.volume("
+                                  + value + ")"
+                              );
+                          }
+
+                          public void onStartTrackingTouch(
+                              SeekBar bar
+                          ) {}
+
+                          public void onStopTrackingTouch(
+                              SeekBar bar
+                          ) {}
+                      }
+                  );
+
+                  box.addView(volumeBar);
+
+                  TextView distanceLabel =
+                      label("Distance: " + distance + " blocks");
+
+                  box.addView(distanceLabel);
+
+                  SeekBar distanceBar =
+                      new SeekBar(this);
+
+                  distanceBar.setMax(40);
+                  distanceBar.setProgress(distance);
+
+                  distanceBar.setOnSeekBarChangeListener(
+                      new SeekBar.OnSeekBarChangeListener() {
+
+                          public void onProgressChanged(
+                              SeekBar bar,
+                              int value,
+                              boolean user
+                          ) {
+
+                              distance = value;
+
+                              distanceLabel.setText(
+                                  "Distance: "
+                                  + value
+                                  + " blocks"
+                              );
+
+                              execute(
+                                  "YassinTV.setDistance("
+                                  + value + ")"
+                              );
+                          }
+
+                          public void onStartTrackingTouch(
+                              SeekBar bar
+                          ) {}
+
+                          public void onStopTrackingTouch(
+                              SeekBar bar
+                          ) {}
+                      }
+                  );
+
+                  box.addView(distanceBar);
+
+                  LinearLayout playback =
+                      new LinearLayout(this);
+
+                  playback.setOrientation(
+                      LinearLayout.HORIZONTAL
+                  );
+
+                  addButton(
+                      playback,
+                      action(
+                          "-10s",
+                          () -> execute(
+                              "YassinTV.backward()"
+                          )
+                      )
+                  );
+
+                  addButton(
+                      playback,
+                      action(
+                          "Play",
+                          () -> execute(
+                              "YassinTV.resume()"
+                          )
+                      )
+                  );
+
+                  addButton(
+                      playback,
+                      action(
+                          "Pause",
+                          () -> execute(
+                              "YassinTV.pause()"
+                          )
+                      )
+                  );
+
+                  addButton(
+                      playback,
+                      action(
+                          "+10s",
+                          () -> execute(
+                              "YassinTV.forward()"
+                          )
+                      )
+                  );
+
+                  box.addView(playback);
+
+                  LinearLayout controls =
+                      new LinearLayout(this);
+
+                  controls.setOrientation(
+                      LinearLayout.HORIZONTAL
+                  );
+
+                  addButton(
+                      controls,
+                      action("Power", () -> {
+
+                          power = !power;
+
+                          execute(
+                              "YassinTV.power("
+                              + power + ")"
+                          );
+
+                          android.widget.Toast.makeText(
+                              this,
+                              power
+                                  ? "Power ON"
+                                  : "Power OFF",
+                              android.widget.Toast.LENGTH_SHORT
+                          ).show();
+
+                      })
+                  );
+
+                  addButton(
+                      controls,
+                      action("Mute", () -> {
+
+                          muted = !muted;
+
+                          execute(
+                              "YassinTV.mute("
+                              + muted + ")"
+                          );
+
+                      })
+                  );
+
+                  addButton(
+                      controls,
+                      action("Home", () -> {
+
+                          execute("YassinTV.stop()");
+
+                      })
+                  );
+
+                  box.addView(controls);
+
+                  android.widget.ScrollView scroll =
+                      new android.widget.ScrollView(this);
+
+                  scroll.addView(box);
+
+                  new AlertDialog.Builder(this)
+                      .setTitle("Yassin TV Remote")
+                      .setView(scroll)
+                      .setPositiveButton(
+                          "Close",
+                          (dialog, which) -> {
+                              hideSystemBars();
+                          }
+                      )
+                      .setNeutralButton(
+                          "Reload",
+                          (dialog, which) -> {
+                              web.reload();
+                          }
+                      )
+                      .setNegativeButton(
+                          "Exit",
+                          (dialog, which) -> {
+                              finish();
+                          }
+                      )
+                      .show();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  showRemote();
+              }
+
+              @Override
+              protected void onPause() {
+
+                  execute("YassinTV.pause()");
+
+                  if (web != null) {
+                      web.onPause();
+                  }
+
+                  super.onPause();
+              }
+
+              @Override
+              protected void onResume() {
+
+                  super.onResume();
+
+                  if (web != null) {
+                      web.onResume();
+                  }
+
+                  hideSystemBars();
+              }
+
+              @Override
+              public void onWindowFocusChanged(
+                  boolean hasFocus
+              ) {
+
+                  super.onWindowFocusChanged(hasFocus);
+
+                  if (hasFocus) {
+                      hideSystemBars();
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+
+                  if (web != null) {
+
+                      root.removeView(web);
+                      web.stopLoading();
+                      web.destroy();
+                      web = null;
+
+                  }
+
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          from urllib.parse import urlparse
+
+          site = os.environ["TV_SITE"].strip()
+          parsed = urlparse(site)
+
+          if parsed.scheme != "https":
+              raise ValueError("Use HTTPS")
+
+          if not re.fullmatch(
+              r"[a-zA-Z0-9-]+\.github\.io",
+              parsed.netloc
+          ):
+              raise ValueError("Use a github.io Pages URL")
+
+          if not re.fullmatch(
+              r"/[a-zA-Z0-9._/-]*",
+              parsed.path
+          ):
+              raise ValueError("Invalid site path")
+
+          if parsed.query or parsed.fragment or parsed.params:
+              raise ValueError("Remove query and fragment")
+
+          site = "https://" + parsed.netloc + parsed.path
+
+          source = Path(
+              "app/src/main/java/com/yassin/tv/MainActivity.java"
+          )
+
+          content = source.read_text()
+
+          source.write_text(
+              content.replace("__TV_SITE__", site)
+          )
+
+          print("Android TV project generated.")
+          PY
+
+      - name: Build Android APK
+        working-directory: androidtv
+        run: |
+          gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Rename application
+        run: |
+          cp androidtv/app/build/outputs/apk/debug/app-debug.apk \
+            YassinSmartTV-Android-0.1.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: YassinSmartTV-Android-0.1
+          path: YassinSmartTV-Android-0.1.apk
+          if-no-files-found: error
+          retention-days: 14
